@@ -264,6 +264,16 @@ export class ContractInvoker {
     this.defaults = defaults;
   }
 
+  /**
+   * Resolve the effective source account from constructor defaults plus
+   * per-call overrides, matching the defaults-and-overrides model used by
+   * {@link ContractInvoker.call}. Admin operations use this to select the
+   * actor without requiring the account to be repeated on every call.
+   */
+  resolveSourceAccount(options: ContractInvokeOptions = {}): string | undefined {
+    return options.sourceAccount ?? this.defaults.sourceAccount;
+  }
+
   async call(
     functionName: string,
     args: ScVal[],
@@ -329,4 +339,45 @@ export class ContractInvoker {
         networkPassphrase,
       
 
-/* … truncated 4395 chars — edit only what you need near the top … */
+    const prepared = SorobanRpc.assembleTransaction(transaction, simulation).build();
+    prepared.sign(config.signer);
+    const submitted = await server.sendTransaction(prepared);
+    if (submitted.status === 'ERROR') {
+      throw new Error(
+        formatSorobanError(
+          'Soroban submission failed',
+          submitted.errorResult?.toString() ?? 'unknown error'
+        )
+      );
+    }
+    if (submitted.status === 'PENDING') {
+      return this.waitForResult(server, submitted.hash, config);
+    }
+    return undefined;
+  }
+
+  private async expiringFootprintKeys(
+    server: SorobanRpc.Server,
+    transactionData: SorobanDataBuilder,
+    config: ContractInvokeOptions
+  ): Promise<xdr.LedgerKey[]> {
+    const threshold = config.ttlThresholdLedgers ?? DEFAULT_TTL_THRESHOLD_LEDGERS;
+    const extendTo = config.ttlExtendToLedgers ?? DEFAULT_TTL_EXTEND_TO_LEDGERS;
+    if (!Number.isSafeInteger(threshold) || threshold <= 0) {
+      throw new RangeError('ttlThresholdLedgers must be a positive integer');
+    }
+    if (!Number.isSafeInteger(extendTo) || extendTo <= threshold) {
+      throw new RangeError('ttlExtendToLedgers must be greater than ttlThresholdLedgers');
+    }
+
+    const candidates = [
+      ...transactionData.getReadOnly(),
+      ...transactionData.getReadWrite(),
+    ].filter(canExtendTtl);
+    if (candidates.length === 0) {
+      return [];
+    }
+
+    const ledgerEntries = await server.getLedgerEntries(...candidates);
+    return findExpiringPersistentKeys(ledgerEntries.entries, ledgerEntries.latestLedger, threshold);
+  }

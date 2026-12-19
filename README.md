@@ -417,6 +417,18 @@ Built with ❤️ by the Trustchain Team | Powered by Stellar Soroban
 <!-- handsoff-issue-75 -->
 - #75: Avoid saturating dispute timestamps and peer timelocks
 
+<!-- handsoff-issue-218 -->
+- #218: Remove the stale swap-output variable reference
+
+<!-- handsoff-issue-219 -->
+- #219: Resolve the settlement event payload type in the emitting module
+
+<!-- handsoff-issue-220 -->
+- #220: Renew the fleet roster reverse index with active membership
+
+<!-- handsoff-issue-221 -->
+- #221: Reject treasury proposals while a fleet is inactive
+
 <!-- handsoff-issue-234 -->
 - #234: Preserve the original creation timestamp during pending delivery metadata edits
 

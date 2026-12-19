@@ -417,6 +417,18 @@ Built with ❤️ by the Trustchain Team | Powered by Stellar Soroban
 <!-- handsoff-issue-75 -->
 - #75: Avoid saturating dispute timestamps and peer timelocks
 
+<!-- handsoff-issue-262 -->
+- #262: Pass delivery_id before penalty points when invoking decrease_reputation from dispute verdicts
+
+<!-- handsoff-issue-263 -->
+- #263: Allow refunding a disputed delivery when no driver has been assigned
+
+<!-- handsoff-issue-264 -->
+- #264: Keep suspended driver status from blocking payout verdicts in resolve_dispute_pay_driver
+
+<!-- handsoff-issue-265 -->
+- #265: Extend dispute contract instance TTL across initialization, window updates, evidence, and verdicts
+
 <!-- handsoff-issue-139 -->
 - #139: Restore the missing fleet owner acceptance entrypoint
 

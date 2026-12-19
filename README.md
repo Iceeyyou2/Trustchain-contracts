@@ -428,3 +428,15 @@ Built with ❤️ by the Trustchain Team | Powered by Stellar Soroban
 
 <!-- handsoff-issue-213 -->
 - #213: Publish peer confirmation events from the applied proposals
+
+<!-- handsoff-issue-266 -->
+- #266: Renew persistent dispute case and pending-resolution TTLs on read
+
+<!-- handsoff-issue-267 -->
+- #267: Eliminate redundant double escrow-freeze invocation during dispute filing
+
+<!-- handsoff-issue-268 -->
+- #268: Add peer-rotation cancellations, pending-roster getters, and address validation to dispute governance
+
+<!-- handsoff-issue-269 -->
+- #269: Include verdict share, driver, and reputation delta fields in split and payout dispute events

@@ -44,6 +44,26 @@ pub enum SettlementError {
 #[contract]
 pub struct SettlementContract;
 
+/// Basis-point denominator used for slippage math.
+const BPS_DENOMINATOR: u128 = 10_000;
+
+/// Derive the minimum acceptable destination-token output from an authenticated
+/// expected destination amount (already expressed in destination-token units,
+/// i.e. accounting for the pair's price and destination decimals) and a
+/// slippage tolerance in basis points (Issue #134).
+///
+/// `expected_out` must come from a trusted router/oracle quote, never from the
+/// input amount, so that pairs with different prices or decimals are handled
+/// correctly. The result is `expected_out * (10_000 - slippage_bps) / 10_000`,
+/// rounded down so the minimum is never stricter than the configured limit.
+fn min_output_from_quote(expected_out: u128, slippage_bps: u32) -> u128 {
+    let bps = slippage_bps as u128;
+    if bps >= BPS_DENOMINATOR {
+        return 0;
+    }
+    expected_out.saturating_mul(BPS_DENOMINATOR - bps) / BPS_DENOMINATOR
+}
+
 #[contractimpl]
 impl SettlementContract {
     /// Initialize the settlement contract
@@ -306,4 +326,16 @@ impl SettlementContract {
         driver.require_auth();
         if !is_token_contrac
 
-/* … truncated 9313 chars — edit only what you need near the top … */
+    /// Validates the preference token with `is_token_contract()` before anything is
+    /// persisted, and anything else (an account address, a missing contract,
+    /// or a non-token contract) is rejected with `InvalidPreferenceToken`, so
+    /// a bad preference can never make later payouts revert.
+    ///
+    /// Emits `driver_preference_updated` so indexers can track preference
+    /// changes (Issue #589).
+    pub fn set_driver_preference(env: Env, driver: Address, to_token: Address) {
+        driver.require_auth();
+        if !is_token_contract(&env, &to_token) {
+            panic_with_error!(&env, SettlementError::InvalidPreferenceToken);
+        }
+

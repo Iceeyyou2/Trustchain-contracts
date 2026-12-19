@@ -417,6 +417,18 @@ Built with ❤️ by the Trustchain Team | Powered by Stellar Soroban
 <!-- handsoff-issue-75 -->
 - #75: Avoid saturating dispute timestamps and peer timelocks
 
+<!-- handsoff-issue-238 -->
+- #238: Reject self-referential and duplicate peer addresses in delivery peer setters
+
+<!-- handsoff-issue-239 -->
+- #239: Allow pre-transit driver reassignment when an assigned driver cannot proceed
+
+<!-- handsoff-issue-240 -->
+- #240: Renew persistent delivery records on direct and combined state reads
+
+<!-- handsoff-issue-241 -->
+- #241: Export topic constants for every shared event symbol helper and pin them in tests
+
 <!-- handsoff-issue-250 -->
 - #250: Align mark_holdback_escrow caller authorization with standalone mode
 

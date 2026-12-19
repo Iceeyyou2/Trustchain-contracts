@@ -417,6 +417,18 @@ Built with ❤️ by the Trustchain Team | Powered by Stellar Soroban
 <!-- handsoff-issue-75 -->
 - #75: Avoid saturating dispute timestamps and peer timelocks
 
+<!-- handsoff-issue-234 -->
+- #234: Preserve the original creation timestamp during pending delivery metadata edits
+
+<!-- handsoff-issue-235 -->
+- #235: Verify escrow ownership and pre-delivery status before reclaiming expired delivery escrows
+
+<!-- handsoff-issue-236 -->
+- #236: Add two-step administrator handover to the delivery contract
+
+<!-- handsoff-issue-237 -->
+- #237: Provide an administrator cancellation path for pending delivery escrow rotations
+
 <!-- handsoff-issue-254 -->
 - #254: Persist the pre-checked liability total directly in single-escrow creation
 

@@ -417,6 +417,12 @@ Built with ❤️ by the Trustchain Team | Powered by Stellar Soroban
 <!-- handsoff-issue-75 -->
 - #75: Avoid saturating dispute timestamps and peer timelocks
 
+<!-- handsoff-issue-139 -->
+- #139: Restore the missing fleet owner acceptance entrypoint
+
+<!-- handsoff-issue-140 -->
+- #140: Encode delivery batches as a Soroban vector in the SDK
+
 <!-- handsoff-issue-223 -->
 - #223: Preserve authorization for identity peers that share an address
 

@@ -367,7 +367,7 @@ export class DeliveryClient {
   }
 
   /**
-   * Get the current delivery count
+   * Get the total number of deliveries
    */
   async getDeliveryCount(options?: ContractInvokeOptions): Promise<bigint> {
     return BigInt(String(await this.invoker.call('get_delivery_count', [], options)));
@@ -392,6 +392,132 @@ export class DeliveryClient {
    */
   async getDisputeResolutionContractAddress(options?: ContractInvokeOptions): Promise<string | null> {
     return decodeOptional(await this.invoker.call('get_dispute_resolution_contract', [], options));
+  }
+
+  /**
+   * Get a page of delivery IDs for an owner and index kind.
+   *
+   * Mirrors the contract's `get_deliveries_page(owner, kind, offset, limit)`
+   * which returns `Vec<DeliveryId>`.
+   */
+  async getDeliveriesPage(
+    owner: string,
+    kind: DeliveryTypes.DeliveryIndexKind,
+    offset: number,
+    limit: number,
+    options?: ContractInvokeOptions
+  ): Promise<bigint[]> {
+    const result = await this.invoker.call(
+      'get_deliveries_page',
+      [address(owner), symbol(kind), u32(offset), u32(limit)],
+      options
+    );
+    return decodeIds(result);
+  }
+
+  /**
+   * Get a page of delivery IDs for an owner and index kind, along with the
+   * total number of indexed deliveries for that owner/kind.
+   */
+  async getDeliveriesPageWithTotal(
+    owner: string,
+    kind: DeliveryTypes.DeliveryIndexKind,
+    offset: number,
+    limit: number,
+    options?: ContractInvokeOptions
+  ): Promise<{ ids: bigint[]; total: bigint }> {
+    const [ids, total] = await Promise.all([
+      this.getDeliveriesPage(owner, kind, offset, limit, options),
+      this.getDeliveryCount(options),
+    ]);
+    return { ids, total };
+  }
+
+  /**
+   * Get deliveries sent by an owner
+   */
+  async getSenderDeliveries(
+    sender: string,
+    offset: number,
+    limit: number,
+    options?: ContractInvokeOptions
+  ): Promise<bigint[]> {
+    return this.getDeliveriesPage(sender, 'Sender', offset, limit, options);
+  }
+
+  /**
+   * Get deliveries received by an owner
+   */
+  async getRecipientDeliveries(
+    recipient: string,
+    offset: number,
+    limit: number,
+    options?: ContractInvokeOptions
+  ): Promise<bigint[]> {
+    return this.getDeliveriesPage(recipient, 'Recipient', offset, limit, options);
+  }
+
+  /**
+   * Get deliveries assigned to a driver
+   */
+  async getDriverDeliveries(
+    driver: string,
+    offset: number,
+    limit: number,
+    options?: ContractInvokeOptions
+  ): Promise<bigint[]> {
+    return this.getDeliveriesPage(driver, 'Driver', offset, limit, options);
+  }
+
+  /**
+   * Get deliveries by status
+   */
+  async getDeliveriesByStatus(
+    status: DeliveryTypes.DeliveryStatus,
+    options?: ContractInvokeOptions
+  ): Promise<bigint[]> {
+    const result = await this.invoker.call('get_deliveries_by_status', [symbol(status)], options);
+    return decodeIds(result);
+  }
+
+  /**
+   * Get deliveries by driver
+   */
+  async getDeliveriesByDriver(
+    driver: string,
+    options?: ContractInvokeOptions
+  ): Promise<bigint[]> {
+    const result = await this.invoker.call('get_deliveries_by_driver', [address(driver)], options);
+    return decodeIds(result);
+  }
+
+  /**
+   * Get deliveries by sender
+   */
+  async getDeliveriesBySender(
+    sender: string,
+    options?: ContractInvokeOptions
+  ): Promise<bigint[]> {
+    const result = await this.invoker.call('get_deliveries_by_sender', [address(sender)], options);
+    return decodeIds(result);
+  }
+
+  /**
+   * Get deliveries by recipient
+   */
+  async getDeliveriesByRecipient(
+    recipient: string,
+    options?: ContractInvokeOptions
+  ): Promise<bigint[]> {
+    const result = await this.invoker.call('get_deliveries_by_recipient', [address(recipient)], options);
+    return decodeIds(result);
+  }
+
+  /**
+   * Check if a delivery exists
+   */
+  async deliveryExists(deliveryId: bigint, options?: ContractInvokeOptions): Promise<boolean> {
+    return Boolean(await this.invoker.call('delivery_exists', [u64(deliveryId)], options));
   }
 
   /**
@@ -460,7 +586,7 @@ function isNotFoundError(error: unknown): boolean {
 
 function assertContractCaller(method: string, caller: string): void {
   if (!caller) {
-    throw new Error(`${method} requires a caller address`);
+    throw new Error(`${method} requires a contract caller address`);
   }
 }
 
@@ -469,13 +595,14 @@ function encodeDeliveryMetadata(deliveryId: bigint, metadata: DeliveryTypes.Deli
     ['delivery_id', u64(deliveryId)],
     ['sender', address(metadata.sender)],
     ['recipient', address(metadata.recipient)],
-    ['driver', metadata.driver ? address(metadata.driver) : address('')],
+    ['driver', metadata.driver ? address(metadata.driver) : null],
     ['status', symbol(metadata.status)],
     ['created_at', u64(metadata.createdAt)],
     ['updated_at', u64(metadata.updatedAt)],
     ['notes', string(metadata.notes ?? '')],
     ['priority', u32(metadata.priority ?? 0)],
     ['is_fragile', bool(metadata.isFragile ?? false)],
+    ['verified', bool(metadata.verified ?? false)],
   ]);
 }
 
@@ -500,11 +627,12 @@ function decodeDelivery(result: unknown): DeliveryTypes.DeliveryRecord {
     sender: String(record.sender ?? ''),
     recipient: String(record.recipient ?? ''),
     driver: record.driver ? String(record.driver) : null,
-    status: String(record.status ?? ''),
+    status: String(record.status ?? 'Pending') as DeliveryTypes.DeliveryStatus,
     createdAt: BigInt(String(record.created_at ?? record.createdAt ?? 0)),
     updatedAt: BigInt(String(record.updated_at ?? record.updatedAt ?? 0)),
     notes: String(record.notes ?? ''),
     priority: Number(record.priority ?? 0),
     isFragile: Boolean(record.is_fragile ?? record.isFragile ?? false),
+    verified: Boolean(record.verified ?? false),
   };
 }

@@ -417,6 +417,18 @@ Built with ❤️ by the Trustchain Team | Powered by Stellar Soroban
 <!-- handsoff-issue-75 -->
 - #75: Avoid saturating dispute timestamps and peer timelocks
 
+<!-- handsoff-issue-250 -->
+- #250: Align mark_holdback_escrow caller authorization with standalone mode
+
+<!-- handsoff-issue-251 -->
+- #251: Halt untracked balance sweeps while the escrow protocol is paused
+
+<!-- handsoff-issue-252 -->
+- #252: Validate candidate addresses and emit audit events across escrow peer and admin setters
+
+<!-- handsoff-issue-253 -->
+- #253: Add non-destructive cancellation methods for pending escrow peer rotations
+
 <!-- handsoff-issue-262 -->
 - #262: Pass delivery_id before penalty points when invoking decrease_reputation from dispute verdicts
 

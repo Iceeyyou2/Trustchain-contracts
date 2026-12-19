@@ -417,6 +417,15 @@ Built with ❤️ by the Trustchain Team | Powered by Stellar Soroban
 <!-- handsoff-issue-75 -->
 - #75: Avoid saturating dispute timestamps and peer timelocks
 
+<!-- handsoff-issue-231 -->
+- #231: Pass the five-argument penalty signature in administrative holdback refunds
+
+<!-- handsoff-issue-232 -->
+- #232: Emit the escrow peer-update topic when confirming a delivery escrow rotation
+
+<!-- handsoff-issue-233 -->
+- #233: Unify the delivery cancellation event payload across sender and expiry paths
+
 <!-- handsoff-issue-238 -->
 - #238: Reject self-referential and duplicate peer addresses in delivery peer setters
 

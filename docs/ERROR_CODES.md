@@ -70,6 +70,9 @@ Shared failures such as `InvalidState`, `DeliveryNotFound`, `InsufficientFunds`,
 | 7 | `InvalidIndexKind` | `get_deliveries_page` was called with an unknown index kind. |
 | 8 | `EscrowPartyMismatch` | `confirm_delivery` found the escrow bound to a different driver, sender, or recipient than the delivery. |
 | 9 | `IdentityNotConfigured` | `assign_driver` ran with no identity contract configured and no-identity mode not enabled (or `require_kyc` set). |
+| 10 | `TransitAlreadyStarted` | `cancel_delivery` was called after the delivery had already entered `InTransit`. |
+| 11 | `EscrowDriverMismatch` | `assign_driver` found a pre-funded escrow bound to a different driver than the one being assigned. |
+| 12 | `EscrowMismatch` | `mark_in_transit` found the escrow binding does not match the delivery being transitioned. |
 
 Shared failures such as `InvalidState`, `Unauthorized`, `DeliveryNotFound`, and
 `NotInitialized` use `TrustchainError`.

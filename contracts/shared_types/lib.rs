@@ -26,6 +26,10 @@ pub enum TrustchainError {
     DuplicateDelivery = 8,
     /// Provider or driver record could not be found.
     ProviderNotFound = 9,
+    /// An address supplied to an initialization or configuration entry point
+    /// is invalid for its role (e.g. it duplicates another required address,
+    /// or points back at the contract being initialized).
+    InvalidAddress = 10,
     /// Protocol is paused and fund movements are halted.
     ProtocolPaused = 11,
     /// Requested operation would exceed a fixed capacity/growth limit
@@ -1275,6 +1279,11 @@ mod test {
     #[test]
     fn provider_not_found_has_expected_discriminant() {
         assert_eq!(TrustchainError::ProviderNotFound as u32, 9);
+    }
+
+    #[test]
+    fn invalid_address_has_expected_discriminant() {
+        assert_eq!(TrustchainError::InvalidAddress as u32, 10);
     }
 
     #[test]

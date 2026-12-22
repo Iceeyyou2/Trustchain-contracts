@@ -118,8 +118,8 @@ If issues discovered:
 1. **Assess Impact**: Determine severity
 2. **Pause if Possible**: Call pause function if available
 3. **Notify Users**: Immediate communication
-4. **Deploy Previous Version**: Redeploy working version
-5. **Update References**: Point back to old contract
+4. **Roll Back In-Place (or Redeploy)**: For `escrow_contract`, invoke `upgrade` with the prior WASM hash (`get_previous_wasm_hash` / recorded v1 hash) at the same contract address so live escrow state and balances remain intact
+5. **Update References**: Point back to old contract if a separate address was used
 6. **Post-Mortem**: Document what went wrong
 
 ## Version Compatibility

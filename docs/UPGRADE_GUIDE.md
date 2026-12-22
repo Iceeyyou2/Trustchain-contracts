@@ -88,36 +88,7 @@ If your upgrade changes data structures or storage keys, a state migration funct
 
 > **See [MIGRATION_GUIDE.md](MIGRATION_GUIDE.md) for full migration patterns**, including example `migrate_to_v2` functions, batch migration, gradual migration, testing checklists, and recovery procedures.
 >
-> **Note:** `escrow_contract` implements in-place upgrades via `upgrade(admin, new_wasm_hash)` (using `env.deployer().update_current_contract_wasm`) and state version migration via `migrate_to_v2(admin)`. Other workspace contracts do not yet implement `upgrade` or `migrate_to_v2`.
-
-### In-Place Upgrade Route (`escrow_contract`)
-
-To upgrade an active `escrow_contract` without changing its contract address (preserving live `EscrowRecord` entries, locked token balances, and peer-contract pointers):
-
-```bash
-# 1. Upload the new WASM binary and capture its SHA-256 hash
-NEW_WASM_HASH=$(stellar contract upload \
-  --wasm contract_v2.wasm \
-  --source deployer \
-  --network testnet)
-
-# 2. Upgrade the existing contract address in-place (admin-authorized)
-stellar contract invoke \
-  --id "$ESCROW_CONTRACT_ID" \
-  --source deployer \
-  --network testnet \
-  -- upgrade \
-  --admin "$ADMIN_ADDRESS" \
-  --new_wasm_hash "$NEW_WASM_HASH"
-
-# 3. Run state migration if upgrading across protocol versions
-stellar contract invoke \
-  --id "$ESCROW_CONTRACT_ID" \
-  --source deployer \
-  --network testnet \
-  -- migrate_to_v2 \
-  --admin "$ADMIN_ADDRESS"
-```
+> **Note:** No production contract in this repository currently implements `migrate_to_v2` or calls `update_current_contract_wasm`. This tooling is aspirational, tracked in issue [#154](https://github.com/suplex-deal/Trustchain-contracts/issues/154) (*Implement a state-preserving contract upgrade route before relying on upgrade guide*).
 
 A minimal migration call after deploying looks like:
 

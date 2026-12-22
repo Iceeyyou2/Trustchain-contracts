@@ -1087,7 +1087,7 @@ fn test_pending_resolution_view_exposes_verdict_and_first_approver() {
         .get_pending_resolution(&did(41))
         .expect("pending resolution should be recorded after the first approval");
     assert_eq!(pending.approver, admin);
-    assert_eq!(pending.verdict, DisputeStatus::ResolvedRefund);
+    assert_eq!(pending.verdict, ResolutionVerdict::RefundSender);
 }
 
 /// Issue #114: the getter returns `None` for a dispute with no queued
@@ -1165,18 +1165,18 @@ fn test_resolution_approval_requested_event_includes_verdict() {
     let topic0: Symbol = Symbol::try_from_val(&env, &topics.get(0).unwrap()).unwrap();
     assert_eq!(topic0, Symbol::new(&env, "resolution_approval_requested"));
 
-    let (event_caller, event_verdict): (Address, DisputeStatus) =
-        <(Address, DisputeStatus)>::try_from_val(&env, &data)
-            .expect("event data should decode as (caller, verdict)");
+    let (event_caller, event_amount, event_verdict): (Address, i128, ResolutionVerdict) =
+        <(Address, i128, ResolutionVerdict)>::try_from_val(&env, &data)
+            .expect("event data should decode as (caller, escrow_amount, verdict)");
     assert_eq!(event_caller, admin);
-    assert_eq!(event_verdict, DisputeStatus::ResolvedRefund);
+    assert_eq!(event_amount, HIGH_VALUE_DISPUTE_THRESHOLD);
+    assert_eq!(event_verdict, ResolutionVerdict::RefundSender);
 }
 
-/// Issue #114: a second admin proposing a different verdict replaces the
-/// pending entry (so a changed proposal is detectable) and does not complete
-/// the resolution.
+/// Issue #217: a second admin proposing a different verdict is rejected with
+/// `InvalidState`, leaving the queued proposal unchanged.
 #[test]
-fn test_pending_resolution_replaced_by_different_verdict() {
+fn test_pending_resolution_rejects_different_verdict() {
     let (env, admin, sender, recipient, driver, delivery_id, escrow_id, dispute_client) =
         setup_test();
     let second_admin = Address::generate(&env);
@@ -1196,14 +1196,19 @@ fn test_pending_resolution_replaced_by_different_verdict() {
     dispute_client.resolve_dispute_refund_sender(&admin, &did(44));
     let pending = dispute_client.get_pending_resolution(&did(44)).unwrap();
     assert_eq!(pending.approver, admin);
-    assert_eq!(pending.verdict, DisputeStatus::ResolvedRefund);
+    assert_eq!(pending.verdict, ResolutionVerdict::RefundSender);
 
-    // A different verdict from another admin replaces the queued proposal.
-    dispute_client.resolve_dispute_pay_driver(&second_admin, &did(44));
+    // A different verdict from another admin must be rejected and leave the
+    // queued proposal untouched.
+    let result = dispute_client.try_resolve_dispute_pay_driver(&second_admin, &did(44));
+    match result {
+        Err(Ok(err)) => assert_eq!(err, TrustchainError::InvalidState.into()),
+        other => panic!("expected InvalidState for mismatched verdict, got {other:?}"),
+    }
 
     let pending = dispute_client.get_pending_resolution(&did(44)).unwrap();
-    assert_eq!(pending.approver, second_admin);
-    assert_eq!(pending.verdict, DisputeStatus::ResolvedPayout);
+    assert_eq!(pending.approver, admin);
+    assert_eq!(pending.verdict, ResolutionVerdict::RefundSender);
 
     // The resolution is still not applied.
     assert_eq!(

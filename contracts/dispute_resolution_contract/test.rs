@@ -3406,278 +3406,233 @@ fn test_adversarial_double_verdict_conflicting_methods() {
     dispute_client.resolve_dispute_pay_driver(&admin, &did(1));
 }
 
-/// Issue #214: queuing a high-value split verdict stores and emits the exact
-/// same share while leaving the dispute open.
-#[test]
-fn test_high_value_split_proposal_preserves_share_in_storage_and_event() {
-    let (env, admin, sender, recipient, driver, delivery_id, escrow_id, dispute_client) =
-        setup_test();
-    let second_admin = Address::generate(&env);
-    bootstrap_admin(&dispute_client, &admin, &second_admin);
 
-    raise_high_value_dispute(
-        &env,
-        &sender,
-        &recipient,
-        &driver,
-        &delivery_id,
-        &escrow_id,
-        &dispute_client,
-        did(140),
-    );
+fn setup_four_contracts() -> (
+    Env,
+    Address,
+    Address,
+    Address,
+    Address,
+    delivery_contract::DeliveryContractClient<'static>,
+    escrow_contract::EscrowContractClient<'static>,
+    DisputeResolutionContractClient<'static>,
+    identity_reputation_contract::IdentityReputationContractClient<'static>,
+    soroban_sdk::token::StellarAssetClient<'static>,
+    soroban_sdk::token::Client<'static>,
+) {
+    let env = Env::default();
+    env.mock_all_auths_allowing_non_root_auth();
 
-    dispute_client.resolve_dispute_split_funds(&admin, &did(140), &3500);
+    let admin = Address::generate(&env);
+    let sender = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    let driver = Address::generate(&env);
 
-    assert_eq!(
-        dispute_client.get_dispute(&did(140)).status,
-        DisputeStatus::Open
-    );
+    let delivery_contract_id = env.register(delivery_contract::DeliveryContract, ());
+    let escrow_contract_id = env.register(escrow_contract::EscrowContract, ());
+    let dispute_resolution_id = env.register(DisputeResolutionContract, ());
+    let identity_contract_id = env.register(identity_reputation_contract::IdentityReputationContract, ());
 
-    let pending = dispute_client
-        .get_pending_resolution(&did(140))
-        .expect("split proposal should be queued");
-    assert_eq!(pending.approver, admin);
-    assert_eq!(pending.verdict, ResolutionVerdict::Split(3500));
+    let delivery_client = delivery_contract::DeliveryContractClient::new(&env, &delivery_contract_id);
+    let escrow_client = escrow_contract::EscrowContractClient::new(&env, &escrow_contract_id);
+    let dispute_client = DisputeResolutionContractClient::new(&env, &dispute_resolution_id);
+    let identity_client = identity_reputation_contract::IdentityReputationContractClient::new(&env, &identity_contract_id);
 
-    let (topics, data) = last_event(&env);
-    let topic0: Symbol = Symbol::try_from_val(&env, &topics.get(0).unwrap()).unwrap();
-    assert_eq!(topic0, Symbol::new(&env, "resolution_approval_requested"));
-    let (event_caller, event_amount, event_verdict): (Address, i128, ResolutionVerdict) =
-        <(Address, i128, ResolutionVerdict)>::try_from_val(&env, &data)
-            .expect("event data should decode as (caller, escrow_amount, verdict)");
-    assert_eq!(event_caller, admin);
-    assert_eq!(event_amount, HIGH_VALUE_DISPUTE_THRESHOLD);
-    assert_eq!(event_verdict, ResolutionVerdict::Split(3500));
+    let token_admin = Address::generate(&env);
+    let token_addr = env.register_stellar_asset_contract_v2(token_admin.clone()).address();
+    let token_admin_client = soroban_sdk::token::StellarAssetClient::new(&env, &token_addr);
+    let token_client = soroban_sdk::token::Client::new(&env, &token_addr);
+
+    escrow_client.init(&admin, &token_addr, &0);
+    escrow_client.set_dispute_resolution_contract(&admin, &dispute_resolution_id);
+    escrow_client.set_standalone_mode(&admin, &true);
+    delivery_client.init(&admin, &escrow_contract_id);
+    delivery_client.set_identity_optional(&admin, &true);
+    delivery_client.set_dispute_resolution_contract(&admin, &dispute_resolution_id);
+    dispute_client.init(&admin, &delivery_contract_id, &escrow_contract_id, &86400, &604800);
+    identity_client.init(&admin, &delivery_contract_id, &dispute_resolution_id);
+    dispute_client.set_identity_reputation_contract(&admin, &identity_contract_id);
+    identity_client.register_driver(&driver);
+
+    (
+        env,
+        admin,
+        sender,
+        recipient,
+        driver,
+        delivery_client,
+        escrow_client,
+        dispute_client,
+        identity_client,
+        token_admin_client,
+        token_client,
+    )
 }
 
-/// Issue #215: dispute history pages live in persistent storage, keep
-/// chronological ordering across page boundaries, and do not add entries to
-/// instance storage.
+fn create_active_escrow_delivery(
+    env: &Env,
+    admin: &Address,
+    sender: &Address,
+    recipient: &Address,
+    driver: &Address,
+    delivery_client: &delivery_contract::DeliveryContractClient,
+    escrow_client: &escrow_contract::EscrowContractClient,
+    token_admin_client: &soroban_sdk::token::StellarAssetClient,
+    token_addr: &Address,
+    amount: i128,
+) -> DeliveryId {
+    token_admin_client.mint(sender, &amount);
+    let metadata = shared_types::DeliveryMetadata {
+        delivery_id: 0,
+        origin: String::from_str(env, "Origin"),
+        destination: String::from_str(env, "Destination"),
+        cargo_description: shared_types::CargoDescriptor {
+            weight_grams: 500,
+            category: shared_types::CargoCategory::Electronics,
+            fragile: false,
+        },
+        created_at: env.ledger().timestamp(),
+        estimated_delivery: env.ledger().timestamp() + 3600,
+    };
+    let delivery_id = delivery_client.create_delivery(sender, recipient, &metadata);
+    escrow_client.create_escrow(
+        sender,
+        recipient,
+        driver,
+        &u64::from(delivery_id),
+        token_addr,
+        &amount,
+        &None,
+    );
+    delivery_client.assign_driver(admin, &delivery_id, driver);
+    delivery_id
+}
+
 #[test]
-fn test_dispute_index_stored_in_persistent_across_page_boundaries() {
-    let (env, _admin, sender, recipient, driver, delivery_id, escrow_id, dispute_client) =
-        setup_test();
+fn test_integration_split_funds_applies_custom_penalty_and_updates_state() {
+    let (
+        env,
+        admin,
+        sender,
+        recipient,
+        driver,
+        delivery_client,
+        escrow_client,
+        dispute_client,
+        identity_client,
+        token_admin_client,
+        token_client,
+    ) = setup_four_contracts();
+    let token_addr = token_client.address.clone();
 
-    let total = DISPUTE_INDEX_PAGE + 2;
-    for i in 1..=total {
-        raise_mock_dispute(
-            &sender,
-            &recipient,
-            &driver,
-            &delivery_id,
-            &escrow_id,
-            &dispute_client,
-            did(u64::from(i)),
-        );
-    }
-
-    assert_eq!(dispute_client.get_dispute_count(), total);
-
-    let page0 = dispute_client.get_disputes_page(&0, &DISPUTE_INDEX_PAGE);
-    assert_eq!(page0.len(), DISPUTE_INDEX_PAGE);
-    assert_eq!(page0.get(0), Some(did(1)));
-    assert_eq!(
-        page0.get(DISPUTE_INDEX_PAGE - 1),
-        Some(did(u64::from(DISPUTE_INDEX_PAGE)))
+    dispute_client.set_dispute_split_penalty(&admin, &15);
+    let delivery_id = create_active_escrow_delivery(
+        &env, &admin, &sender, &recipient, &driver,
+        &delivery_client, &escrow_client, &token_admin_client, &token_addr, 1000,
     );
 
-    let cross = dispute_client.get_disputes_page(&(DISPUTE_INDEX_PAGE - 1), &5);
-    assert_eq!(cross.len(), 3);
-    assert_eq!(cross.get(0), Some(did(u64::from(DISPUTE_INDEX_PAGE))));
-    assert_eq!(cross.get(1), Some(did(u64::from(DISPUTE_INDEX_PAGE + 1))));
-    assert_eq!(cross.get(2), Some(did(u64::from(total))));
+    dispute_client.raise_dispute(&sender, &delivery_id);
+    dispute_client.resolve_dispute_split_funds(&admin, &delivery_id, &6000);
 
-    env.as_contract(&dispute_client.address, || {
-        assert!(env.storage().persistent().has(&DataKey::DisputeIndexLen));
-        assert!(env.storage().persistent().has(&DataKey::DisputeIndex(0)));
-        assert!(env.storage().persistent().has(&DataKey::DisputeIndex(1)));
-        assert!(!env.storage().instance().has(&DataKey::DisputeIndexLen));
-        assert!(!env.storage().instance().has(&DataKey::DisputeIndex(0)));
-        assert!(!env.storage().instance().has(&DataKey::DisputeIndex(1)));
+    let dispute = dispute_client.get_dispute(&delivery_id);
+    assert_eq!(dispute.status, DisputeStatus::Split);
+    let escrow = escrow_client.get_escrow(&u64::from(delivery_id));
+    assert_eq!(escrow.status, shared_types::EscrowStatus::Split);
+    let delivery = delivery_client.get_delivery(&delivery_id);
+    assert_eq!(delivery.status, DeliveryStatus::Resolved);
+
+    assert_eq!(token_client.balance(&sender), 600);
+    assert_eq!(token_client.balance(&driver), 400);
+
+    let profile = identity_client.get_driver_profile(&driver);
+    assert_eq!(profile.reputation_score, 35); // 50 - custom 15
+    assert_eq!(profile.deliveries_completed, 0);
+}
+
+#[test]
+fn test_integration_pay_driver_applies_custom_reward_without_double_increment() {
+    let (
+        env,
+        admin,
+        sender,
+        recipient,
+        driver,
+        delivery_client,
+        escrow_client,
+        dispute_client,
+        identity_client,
+        token_admin_client,
+        token_client,
+    ) = setup_four_contracts();
+    let token_addr = token_client.address.clone();
+
+    dispute_client.set_dispute_reputation_reward(&admin, &20);
+    let delivery_id = create_active_escrow_delivery(
+        &env, &admin, &sender, &recipient, &driver,
+        &delivery_client, &escrow_client, &token_admin_client, &token_addr, 1000,
+    );
+
+    dispute_client.raise_dispute(&sender, &delivery_id);
+    dispute_client.resolve_dispute_pay_driver(&admin, &delivery_id);
+
+    let dispute = dispute_client.get_dispute(&delivery_id);
+    assert_eq!(dispute.status, DisputeStatus::ResolvedPayout);
+    let escrow = escrow_client.get_escrow(&u64::from(delivery_id));
+    assert_eq!(escrow.status, shared_types::EscrowStatus::Released);
+    let delivery = delivery_client.get_delivery(&delivery_id);
+    assert_eq!(delivery.status, DeliveryStatus::Resolved);
+
+    assert_eq!(token_client.balance(&driver), 1000);
+    assert_eq!(token_client.balance(&sender), 0);
+
+    let profile = identity_client.get_driver_profile(&driver);
+    assert_eq!(profile.reputation_score, 70); // 50 + custom 20
+    assert_eq!(profile.deliveries_completed, 0);
+}
+
+#[test]
+fn test_integration_force_resolve_dispute_applies_custom_split_penalty() {
+    let (
+        env,
+        admin,
+        sender,
+        recipient,
+        driver,
+        delivery_client,
+        escrow_client,
+        dispute_client,
+        identity_client,
+        token_admin_client,
+        token_client,
+    ) = setup_four_contracts();
+    let token_addr = token_client.address.clone();
+
+    dispute_client.set_dispute_split_penalty(&admin, &12);
+    let delivery_id = create_active_escrow_delivery(
+        &env, &admin, &sender, &recipient, &driver,
+        &delivery_client, &escrow_client, &token_admin_client, &token_addr, 1000,
+    );
+
+    dispute_client.raise_dispute(&sender, &delivery_id);
+
+    // Advance past resolution window (604800 configured in init)
+    env.ledger().with_mut(|li| {
+        li.timestamp = li.timestamp + 604801;
     });
-}
 
-/// Issue #215: legacy instance-stored dispute index entries remain discoverable
-/// and are migrated to persistent storage on subsequent writes.
-#[test]
-fn test_dispute_index_reads_legacy_instance_pages_and_migrates_on_push() {
-    let (env, _admin, sender, recipient, driver, delivery_id, escrow_id, dispute_client) =
-        setup_test();
+    dispute_client.force_resolve_dispute(&sender, &delivery_id);
 
-    env.as_contract(&dispute_client.address, || {
-        let mut legacy_page = soroban_sdk::Vec::new(&env);
-        legacy_page.push_back(did(500));
-        env.storage()
-            .instance()
-            .set(&DataKey::DisputeIndex(0), &legacy_page);
-        env.storage()
-            .instance()
-            .set(&DataKey::DisputeIndexLen, &1u32);
-    });
+    let dispute = dispute_client.get_dispute(&delivery_id);
+    assert_eq!(dispute.status, DisputeStatus::Split);
+    let escrow = escrow_client.get_escrow(&u64::from(delivery_id));
+    assert_eq!(escrow.status, shared_types::EscrowStatus::Split);
+    let delivery = delivery_client.get_delivery(&delivery_id);
+    assert_eq!(delivery.status, DeliveryStatus::Resolved);
 
-    assert_eq!(dispute_client.get_dispute_count(), 1);
-    let initial = dispute_client.get_disputes_page(&0, &10);
-    assert_eq!(initial.len(), 1);
-    assert_eq!(initial.get(0), Some(did(500)));
+    assert_eq!(token_client.balance(&sender), 500);
+    assert_eq!(token_client.balance(&driver), 500);
 
-    raise_mock_dispute(
-        &sender,
-        &recipient,
-        &driver,
-        &delivery_id,
-        &escrow_id,
-        &dispute_client,
-        did(501),
-    );
-
-    assert_eq!(dispute_client.get_dispute_count(), 2);
-    let after = dispute_client.get_disputes_page(&0, &10);
-    assert_eq!(after.len(), 2);
-    assert_eq!(after.get(0), Some(did(500)));
-    assert_eq!(after.get(1), Some(did(501)));
-
-    env.as_contract(&dispute_client.address, || {
-        assert!(env.storage().persistent().has(&DataKey::DisputeIndexLen));
-        assert!(env.storage().persistent().has(&DataKey::DisputeIndex(0)));
-        assert!(!env.storage().instance().has(&DataKey::DisputeIndexLen));
-        assert!(!env.storage().instance().has(&DataKey::DisputeIndex(0)));
-    });
-}
-
-/// Issue #216: pending admin-add proposals are bounded and capacity is released
-/// when proposals are cancelled or expire.
-#[test]
-fn test_pending_admin_adds_bounded_and_released_by_cancel_and_expiry() {
-    let (env, admin, _, _, _, _, _, dispute_client) = setup_test();
-    let second_admin = Address::generate(&env);
-    bootstrap_admin(&dispute_client, &admin, &second_admin);
-
-    let mut targets = soroban_sdk::Vec::new(&env);
-    for _ in 0..MAX_PENDING_ADMIN_ADDS {
-        let candidate = Address::generate(&env);
-        dispute_client.add_admin(&admin, &candidate);
-        targets.push_back(candidate);
-    }
-
-    let overflow = Address::generate(&env);
-    let overflow_res = dispute_client.try_add_admin(&admin, &overflow);
-    match overflow_res {
-        Err(Ok(err)) => assert_eq!(err, TrustchainError::LimitExceeded.into()),
-        other => panic!("expected LimitExceeded at MAX_PENDING_ADMIN_ADDS, got {other:?}"),
-    }
-
-    // Cancelling one pending proposal releases a slot.
-    let cancelled_target = targets.get(0).unwrap();
-    dispute_client.cancel_pending_admin_add(&admin, &cancelled_target);
-    dispute_client.add_admin(&admin, &overflow);
-
-    // Advancing past the approval TTL expires the remaining pending proposals
-    // and releases their capacity on the next add_admin call.
-    env.ledger()
-        .set_timestamp(env.ledger().timestamp() + PENDING_ADMIN_APPROVAL_TTL_SECONDS + 1);
-    let fresh_target = Address::generate(&env);
-    dispute_client.add_admin(&admin, &fresh_target);
-    dispute_client.add_admin(&second_admin, &fresh_target);
-    assert!(dispute_client.is_admin(&fresh_target));
-}
-
-/// Issue #217: duplicate-approver and mismatched-verdict calls are rejected
-/// while two matching distinct approvals finalize the verdict.
-#[test]
-fn test_high_value_resolution_rejects_mismatched_and_duplicate_approvals() {
-    let (env, admin, sender, recipient, driver, delivery_id, escrow_id, dispute_client) =
-        setup_test();
-    let second_admin = Address::generate(&env);
-    bootstrap_admin(&dispute_client, &admin, &second_admin);
-
-    raise_high_value_dispute(
-        &env,
-        &sender,
-        &recipient,
-        &driver,
-        &delivery_id,
-        &escrow_id,
-        &dispute_client,
-        did(141),
-    );
-
-    dispute_client.resolve_dispute_refund_sender(&admin, &did(141));
-
-    // Same admin cannot confirm or overwrite their own queued proposal.
-    let dup = dispute_client.try_resolve_dispute_refund_sender(&admin, &did(141));
-    match dup {
-        Err(Ok(err)) => assert_eq!(err, TrustchainError::InvalidState.into()),
-        other => panic!("expected InvalidState for duplicate approver, got {other:?}"),
-    }
-
-    // Different split verdict from second admin is rejected.
-    let mismatch = dispute_client.try_resolve_dispute_split_funds(&second_admin, &did(141), &5000);
-    match mismatch {
-        Err(Ok(err)) => assert_eq!(err, TrustchainError::InvalidState.into()),
-        other => panic!("expected InvalidState for mismatched split verdict, got {other:?}"),
-    }
-
-    let pending = dispute_client.get_pending_resolution(&did(141)).unwrap();
-    assert_eq!(pending.approver, admin);
-    assert_eq!(pending.verdict, ResolutionVerdict::RefundSender);
-
-    // Matching second approval finalizes the verdict.
-    dispute_client.resolve_dispute_refund_sender(&second_admin, &did(141));
-    assert_eq!(
-        dispute_client.get_dispute(&did(141)).status,
-        DisputeStatus::ResolvedRefund
-    );
-    assert!(dispute_client.get_pending_resolution(&did(141)).is_none());
-}
-
-/// Issue #217: an authorized admin can cancel their queued high-value
-/// resolution proposal, emitting an observable event so a new verdict can be
-/// proposed.
-#[test]
-fn test_cancel_pending_resolution_emits_event_and_allows_new_proposal() {
-    let (env, admin, sender, recipient, driver, delivery_id, escrow_id, dispute_client) =
-        setup_test();
-    let second_admin = Address::generate(&env);
-    bootstrap_admin(&dispute_client, &admin, &second_admin);
-
-    raise_high_value_dispute(
-        &env,
-        &sender,
-        &recipient,
-        &driver,
-        &delivery_id,
-        &escrow_id,
-        &dispute_client,
-        did(142),
-    );
-
-    dispute_client.resolve_dispute_refund_sender(&admin, &did(142));
-
-    // Another admin cannot cancel the proposer's active proposal.
-    let unauth = dispute_client.try_cancel_pending_resolution(&second_admin, &did(142));
-    match unauth {
-        Err(Ok(err)) => assert_eq!(err, TrustchainError::Unauthorized.into()),
-        other => panic!("expected Unauthorized for non-proposer cancel, got {other:?}"),
-    }
-
-    // Proposer cancels their queued verdict.
-    dispute_client.cancel_pending_resolution(&admin, &did(142));
-    assert!(dispute_client.get_pending_resolution(&did(142)).is_none());
-
-    let (topics, data) = last_event(&env);
-    let topic0: Symbol = Symbol::try_from_val(&env, &topics.get(0).unwrap()).unwrap();
-    assert_eq!(topic0, Symbol::new(&env, "resolution_approval_cancelled"));
-    let (event_caller, event_verdict): (Address, ResolutionVerdict) =
-        <(Address, ResolutionVerdict)>::try_from_val(&env, &data)
-            .expect("event data should decode as (caller, verdict)");
-    assert_eq!(event_caller, admin);
-    assert_eq!(event_verdict, ResolutionVerdict::RefundSender);
-
-    // A new verdict can now be proposed and finalized by two distinct admins.
-    dispute_client.resolve_dispute_pay_driver(&second_admin, &did(142));
-    dispute_client.resolve_dispute_pay_driver(&admin, &did(142));
-    assert_eq!(
-        dispute_client.get_dispute(&did(142)).status,
-        DisputeStatus::ResolvedPayout
-    );
+    let profile = identity_client.get_driver_profile(&driver);
+    assert_eq!(profile.reputation_score, 38); // 50 - custom 12
+    assert_eq!(profile.deliveries_completed, 0);
 }

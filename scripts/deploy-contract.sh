@@ -145,6 +145,33 @@ if [ "$DRY_RUN" = true ]; then
     exit 0
 fi
 
+LOCAL_WASM_SHA256=$(sha256sum "$WASM_PATH" | awk '{print $1}')
+
+# Preflight verification against a known-good release manifest, if one was
+# supplied (#96 / #208). Check the local artifact before submitting the
+# deployment transaction so a missing or mismatched entry fails before fees are
+# spent or a contract is deployed.
+EXPECTED_SHA256=""
+if [ -n "${RELEASE_WASM_SHA256SUMS:-}" ]; then
+    if [ ! -f "$RELEASE_WASM_SHA256SUMS" ]; then
+        echo "${RED}❌ RELEASE_WASM_SHA256SUMS is set but file not found: $RELEASE_WASM_SHA256SUMS${NC}" >&2
+        exit 1
+    fi
+    EXPECTED_SHA256=$(grep -E "  ${CONTRACT_NAME}\.wasm\$" "$RELEASE_WASM_SHA256SUMS" | awk '{print $1}' || true)
+    if [ -z "$EXPECTED_SHA256" ]; then
+        echo "${RED}❌ No entry for ${CONTRACT_NAME}.wasm in release manifest $RELEASE_WASM_SHA256SUMS.${NC}" >&2
+        exit 1
+    fi
+    if [ "$EXPECTED_SHA256" != "$LOCAL_WASM_SHA256" ]; then
+        echo "${RED}❌ Local WASM hash does not match the release artifact for $CONTRACT_NAME!${NC}" >&2
+        echo "   Release manifest ($RELEASE_WASM_SHA256SUMS): $EXPECTED_SHA256" >&2
+        echo "   Built locally ($WASM_PATH):                  $LOCAL_WASM_SHA256" >&2
+        echo "   Aborting before deployment." >&2
+        exit 1
+    fi
+    echo "${GREEN}✓ Local WASM hash matches the release artifact ($EXPECTED_SHA256)${NC}" >&2
+fi
+
 # Deploy the contract
 echo "${YELLOW}Deploying $CONTRACT_NAME...${NC}" >&2
 
@@ -175,7 +202,6 @@ echo "" >&2
 # matches what we just built. A mismatch here means the deploy did not take
 # effect the way we think it did (wrong network, stale CLI, RPC lag, etc.).
 echo "${BLUE}Verifying on-chain WASM for $CONTRACT_NAME...${NC}" >&2
-LOCAL_WASM_SHA256=$(sha256sum "$WASM_PATH" | awk '{print $1}')
 
 VERIFY_DIR=$(mktemp -d)
 trap 'rm -rf "$VERIFY_DIR"' EXIT

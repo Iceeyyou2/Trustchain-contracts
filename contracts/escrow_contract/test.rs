@@ -1041,7 +1041,7 @@ fn test_calculate_fee_rejects_unsupported_inputs() {
 }
 
 #[test]
-#[should_panic(expected = "Error(Contract, #14)")] // EscrowError::ArithmeticOverflow
+#[should_panic(expected = "Error(Contract, #18)")] // EscrowError::ArithmeticOverflow
 fn test_calculate_fee_aborts_on_unsupported_amount() {
     let (env, contract_id) = setup_env();
     env.as_contract(&contract_id, || calculate_fee(&env, -1, 500));

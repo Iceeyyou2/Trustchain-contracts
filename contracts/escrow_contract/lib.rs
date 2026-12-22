@@ -597,7 +597,7 @@ fn payout_driver(
         // being indistinguishable from a completed transfer (Issue #291).
         env.events().publish(
             (Symbol::new(&env, "escrow_payout_skipped"),),
-            (driver.clone(), amount),
+            (delivery_id, driver.clone(), amount),
         );
         return;
     }
@@ -2749,7 +2749,7 @@ impl EscrowContract {
 
         env.events().publish(
             (Symbol::new(&env, "untracked_balance_swept"),),
-            (token.clone(), untracked_balance, recipient),
+            (admin, token.clone(), untracked_balance, recipient),
         );
 
         untracked_balance
@@ -2772,7 +2772,7 @@ impl EscrowContract {
         extend_instance_ttl(&env);
         env.events().publish(
             (Symbol::new(&env, "volume_tiers_updated"),),
-            (admin, tiers.len()),
+            (admin, tiers),
         );
     }
 

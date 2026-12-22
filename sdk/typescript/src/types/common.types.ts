@@ -194,6 +194,7 @@ export const ErrorCodes = {
   TimelockNotElapsed: 13,
   NoPendingContractChange: 14,
   ContractChangeTimelockNotElapsed: 15,
+  InvalidAddress: 16,
 } as const;
 
 export interface ContractInvokeOptions {

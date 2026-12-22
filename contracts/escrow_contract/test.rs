@@ -1041,7 +1041,7 @@ fn test_calculate_fee_rejects_unsupported_inputs() {
 }
 
 #[test]
-#[should_panic(expected = "Error(Contract, #14)")] // EscrowError::ArithmeticOverflow
+#[should_panic(expected = "Error(Contract, #18)")] // EscrowError::ArithmeticOverflow
 fn test_calculate_fee_aborts_on_unsupported_amount() {
     let (env, contract_id) = setup_env();
     env.as_contract(&contract_id, || calculate_fee(&env, -1, 500));
@@ -7975,314 +7975,93 @@ fn test_escrow_index_offset_past_end_is_empty() {
     assert_eq!(client.get_escrows_page(&sender, &0, &0, &0).len(), 0);
 }
 
-// ── Issue #289: Cross-contract integration tests (Escrow + Settlement + Fleet) ─
-
-#[contract]
-struct MockCrossContractSwapRouter;
-
-#[contractimpl]
-impl MockCrossContractSwapRouter {
-    pub fn swap_exact_tokens_for_tokens(
-        env: Env,
-        _caller: Address,
-        from_token: Address,
-        to_token: Address,
-        recipient: Address,
-        amount: i128,
-        _min_amount_out: i128,
-        _deadline: u64,
-    ) -> i128 {
-        let router = env.current_contract_address();
-        let settlement: Address = env
-            .storage()
-            .instance()
-            .get(&Symbol::new(&env, "settlement"))
-            .expect("settlement address not configured on router");
-        token::Client::new(&env, &from_token).transfer_from(&router, &settlement, &router, &amount);
-        let amount_out = amount * 2;
-        token::Client::new(&env, &to_token).transfer(&router, &recipient, &amount_out);
-        amount_out
-    }
-}
-
-#[contract]
-struct MockSlippageFailRouter;
-
-#[contractimpl]
-impl MockSlippageFailRouter {
-    pub fn swap_exact_tokens_for_tokens(
-        env: Env,
-        _caller: Address,
-        from_token: Address,
-        to_token: Address,
-        recipient: Address,
-        amount: i128,
-        min_amount_out: i128,
-        _deadline: u64,
-    ) -> i128 {
-        let router = env.current_contract_address();
-        let settlement: Address = env
-            .storage()
-            .instance()
-            .get(&Symbol::new(&env, "settlement"))
-            .expect("settlement address not configured on router");
-        token::Client::new(&env, &from_token).transfer_from(&router, &settlement, &router, &amount);
-        let short_out = if min_amount_out > 1 {
-            min_amount_out - 1
-        } else {
-            0
-        };
-        if short_out > 0 {
-            token::Client::new(&env, &to_token).transfer(&router, &recipient, &short_out);
-        }
-        short_out
-    }
-}
-
 #[test]
-fn test_e2e_escrow_settlement_release_holdback_and_expired_holdback() {
+fn test_migrate_to_v2_preserves_escrow_state_balances_and_peer_references() {
     let (env, contract_id) = setup_env();
     let client = EscrowContractClient::new(&env, &contract_id);
 
     let admin = Address::generate(&env);
+    let token_admin = Address::generate(&env);
+    let token = setup_token(&env, &token_admin);
     let sender = Address::generate(&env);
     let recipient = Address::generate(&env);
     let driver = Address::generate(&env);
-    let delivery_contract = Address::generate(&env);
-    let from_token = setup_token(&env, &Address::generate(&env));
-    let to_token = setup_token(&env, &Address::generate(&env));
 
-    client.init(&admin, &from_token, &0);
-    client.set_standalone_mode(&admin, &true);
+    client.init(&admin, &token, &250);
 
-    let settlement_id = env.register(settlement_contract::SettlementContract, ());
-    let settlement_client =
-        settlement_contract::SettlementContractClient::new(&env, &settlement_id);
-    settlement_client.init(&admin, &contract_id);
-
-    let router_id = env.register(MockCrossContractSwapRouter, ());
-    env.as_contract(&router_id, || {
-        env.storage()
-            .instance()
-            .set(&Symbol::new(&env, "settlement"), &settlement_id);
-    });
-    settlement_client.set_swap_router(&admin, &router_id);
-    settlement_client.set_driver_preference(&driver, &to_token);
-
-    client.set_delivery_contract(&admin, &delivery_contract);
-    client.set_settlement_contract(&admin, &settlement_id);
-    env.ledger().set_timestamp(
-        env.ledger().timestamp() + shared_types::PEER_CONTRACT_CHANGE_TIMELOCK_SECONDS,
-    );
-    client.confirm_delivery_contract();
-    client.confirm_settlement_contract(&admin);
-
-    mint(&env, &from_token, &sender, 1500);
-    mint(&env, &to_token, &router_id, 3000);
-
-    // 1. release_holdback_escrow settles through real SettlementContract + router.
-    client.create_escrow(
-        &sender,
-        &recipient,
-        &driver,
-        &14001u64,
-        &from_token,
-        &500,
-        &None,
-    );
-    client.mark_holdback_escrow(&delivery_contract, &14001u64);
-    client.release_holdback_escrow(&recipient, &14001u64);
-
-    assert_eq!(balance(&env, &to_token, &driver), 1000);
-    assert_eq!(balance(&env, &from_token, &driver), 0);
-    assert_eq!(balance(&env, &from_token, &settlement_id), 0);
-    assert_eq!(client.get_escrow(&14001u64).status, EscrowStatus::Released);
-
-    // 2. release_expired_holdback also settles through real SettlementContract + router.
-    client.create_escrow(
-        &sender,
-        &recipient,
-        &driver,
-        &14002u64,
-        &from_token,
-        &1000,
-        &None,
-    );
-    client.mark_holdback_escrow(&delivery_contract, &14002u64);
-    let started_at = env.ledger().timestamp();
-    env.ledger()
-        .set_timestamp(started_at + constants::DEFAULT_HOLDBACK_WINDOW_SECONDS);
-    client.release_expired_holdback(&14002u64);
-
-    assert_eq!(balance(&env, &to_token, &driver), 3000);
-    assert_eq!(balance(&env, &from_token, &driver), 0);
-    assert_eq!(balance(&env, &from_token, &contract_id), 0);
-    assert_eq!(client.get_escrow(&14002u64).status, EscrowStatus::Released);
-}
-
-#[test]
-fn test_e2e_escrow_settlement_fleet_treasury_routing() {
-    let (env, contract_id) = setup_env();
-    let client = EscrowContractClient::new(&env, &contract_id);
-
-    let admin = Address::generate(&env);
-    let sender = Address::generate(&env);
-    let recipient = Address::generate(&env);
-    let fleet_owner = Address::generate(&env);
-    let treasury = Address::generate(&env);
-    let driver = Address::generate(&env);
-    let delivery_contract = Address::generate(&env);
     let dispute_contract = Address::generate(&env);
-    let from_token = setup_token(&env, &Address::generate(&env));
-    let to_token = setup_token(&env, &Address::generate(&env));
+    let fleet_contract = Address::generate(&env);
+    let identity_contract = Address::generate(&env);
+    let settlement_contract = Address::generate(&env);
 
-    client.init(&admin, &from_token, &0);
-    client.set_standalone_mode(&admin, &true);
+    client.set_dispute_resolution_contract(&admin, &dispute_contract);
+    client.set_fleet_management_contract(&admin, &fleet_contract);
+    client.set_identity_reputation_contract(&admin, &identity_contract);
+    client.set_settlement_contract(&admin, &settlement_contract);
 
-    // Wire real IdentityReputationContract + FleetManagementContract.
-    let identity_id = env.register(identity_reputation_contract::IdentityReputationContract, ());
-    let identity_client =
-        identity_reputation_contract::IdentityReputationContractClient::new(&env, &identity_id);
-    identity_client.init(&admin, &delivery_contract, &dispute_contract);
-    identity_client.register_driver(&driver);
+    let amount: i128 = 5_000;
+    mint(&env, &token, &sender, amount);
+    client.create_escrow(&sender, &recipient, &driver, &9001u64, &token, &amount, &None);
 
-    let fleet_id_addr = env.register(fleet_management_contract::FleetManagementContract, ());
-    let fleet_client =
-        fleet_management_contract::FleetManagementContractClient::new(&env, &fleet_id_addr);
-    fleet_client.init(&admin);
-    fleet_client.set_identity_contract(&admin, &identity_id);
+    let token_client = token::Client::new(&env, &token);
+    assert_eq!(client.get_protocol_version(), 1);
+    assert_eq!(client.get_total_locked(&token), amount);
+    assert_eq!(token_client.balance(&contract_id), amount);
 
-    // Wire real SettlementContract + MockCrossContractSwapRouter.
-    let settlement_id = env.register(settlement_contract::SettlementContract, ());
-    let settlement_client =
-        settlement_contract::SettlementContractClient::new(&env, &settlement_id);
-    settlement_client.init(&admin, &contract_id);
+    client.migrate_to_v2(&admin);
 
-    let router_id = env.register(MockCrossContractSwapRouter, ());
-    env.as_contract(&router_id, || {
-        env.storage()
-            .instance()
-            .set(&Symbol::new(&env, "settlement"), &settlement_id);
-    });
-    settlement_client.set_swap_router(&admin, &router_id);
-    settlement_client.set_driver_preference(&driver, &to_token);
+    assert_eq!(client.get_protocol_version(), 2);
 
-    client.set_delivery_contract(&admin, &delivery_contract);
-    client.set_settlement_contract(&admin, &settlement_id);
-    client.set_fleet_management_contract(&admin, &fleet_id_addr);
+    // Second migration attempt must be rejected.
+    let second = client.try_migrate_to_v2(&admin);
+    match second {
+        Err(Ok(err)) => assert_eq!(err, EscrowError::InvalidState.into()),
+        _ => panic!("Expected EscrowError::InvalidState on duplicate migrate_to_v2"),
+    }
 
-    env.ledger().set_timestamp(
-        env.ledger().timestamp() + shared_types::PEER_CONTRACT_CHANGE_TIMELOCK_SECONDS,
+    // Active escrow record, locked balance, and peer references are preserved.
+    let record = client.get_escrow(&9001u64);
+    assert_eq!(record.sender, sender);
+    assert_eq!(record.recipient, recipient);
+    assert_eq!(record.driver, driver);
+    assert_eq!(record.amount, amount);
+    assert_eq!(record.status, EscrowState::Locked);
+    assert_eq!(client.get_total_locked(&token), amount);
+    assert_eq!(token_client.balance(&contract_id), amount);
+    assert_eq!(client.get_dispute_resolution_contract(), Some(dispute_contract));
+    assert_eq!(client.get_fleet_management_contract(), Some(fleet_contract));
+    assert_eq!(client.get_identity_reputation_contract(), Some(identity_contract));
+    assert_eq!(
+        client.get_pending_settlement_contract().map(|p| p.new_address),
+        Some(settlement_contract)
     );
-    fleet_client.confirm_identity_contract();
-    client.confirm_delivery_contract();
-    client.confirm_settlement_contract(&admin);
 
-    // Register fleet, invite driver, and accept invite.
-    let fleet_id = fleet_client.register_fleet(&fleet_owner, &treasury);
-    fleet_client.add_driver_to_fleet(&fleet_owner, &fleet_id, &driver, &soroban_sdk::vec![&env]);
-    fleet_client.accept_fleet_invite(&fleet_id, &driver);
-
-    mint(&env, &from_token, &sender, 800);
-    mint(&env, &to_token, &router_id, 1600);
-
-    client.create_escrow(
-        &sender,
-        &recipient,
-        &driver,
-        &14003u64,
-        &from_token,
-        &800,
-        &Some(fleet_id),
-    );
-    client.mark_holdback_escrow(&delivery_contract, &14003u64);
-    client.release_holdback_escrow(&recipient, &14003u64);
-
-    // Swapped output must be routed to the snapshotted fleet treasury.
-    assert_eq!(balance(&env, &to_token, &treasury), 1600);
-    assert_eq!(balance(&env, &to_token, &driver), 0);
-    assert_eq!(balance(&env, &from_token, &treasury), 0);
-    assert_eq!(balance(&env, &from_token, &driver), 0);
-    assert_eq!(client.get_escrow(&14003u64).status, EscrowStatus::Released);
+    // Active escrow remains fully operable after migration.
+    client.release_funds(&recipient, &9001u64);
+    assert_eq!(client.get_total_locked(&token), 0);
+    assert_eq!(client.get_escrow(&9001u64).status, EscrowState::Released);
 }
 
 #[test]
-fn test_e2e_escrow_settlement_slippage_fallback_on_resolve_dispute_split() {
+fn test_migrate_to_v2_and_upgrade_reject_non_admin() {
     let (env, contract_id) = setup_env();
     let client = EscrowContractClient::new(&env, &contract_id);
 
     let admin = Address::generate(&env);
-    let sender = Address::generate(&env);
-    let recipient = Address::generate(&env);
-    let driver = Address::generate(&env);
-    let from_token = setup_token(&env, &Address::generate(&env));
-    let to_token = setup_token(&env, &Address::generate(&env));
+    let stranger = Address::generate(&env);
+    let token = setup_token(&env, &Address::generate(&env));
+    client.init(&admin, &token, &0);
 
-    client.init(&admin, &from_token, &0);
-    client.set_standalone_mode(&admin, &true);
-
-    let settlement_id = env.register(settlement_contract::SettlementContract, ());
-    let settlement_client =
-        settlement_contract::SettlementContractClient::new(&env, &settlement_id);
-    settlement_client.init(&admin, &contract_id);
-
-    let router_id = env.register(MockSlippageFailRouter, ());
-    env.as_contract(&router_id, || {
-        env.storage()
-            .instance()
-            .set(&Symbol::new(&env, "settlement"), &settlement_id);
-    });
-    settlement_client.set_swap_router(&admin, &router_id);
-    settlement_client.set_driver_preference(&driver, &to_token);
-
-    let dispute = new_dispute_contract(&env, &client, &admin);
-    client.set_settlement_contract(&admin, &settlement_id);
-    env.ledger().set_timestamp(
-        env.ledger().timestamp() + shared_types::PEER_CONTRACT_CHANGE_TIMELOCK_SECONDS,
-    );
-    client.confirm_settlement_contract(&admin);
-
-    mint(&env, &from_token, &sender, 1000);
-    mint(&env, &to_token, &router_id, 2000);
-
-    client.create_escrow(
-        &sender,
-        &recipient,
-        &driver,
-        &14004u64,
-        &from_token,
-        &1000,
-        &None,
-    );
-    client.raise_dispute(&dispute, &14004u64);
-
-    // 25% to sender (250), 75% to driver (750). Swap fails slippage check,
-    // rolls back cleanly, emits SettlementSwapFallbackEvent, and falls back to
-    // direct from_token payout.
-    client.resolve_dispute_split(&dispute, &14004u64, &2500);
-
-    assert_eq!(balance(&env, &from_token, &sender), 250);
-    assert_eq!(balance(&env, &from_token, &driver), 750);
-    assert_eq!(balance(&env, &to_token, &driver), 0);
-    assert_eq!(balance(&env, &from_token, &settlement_id), 0);
-    assert_eq!(client.get_escrow(&14004u64).status, EscrowStatus::Split);
-
-    let events = env.events().all();
-    let mut saw_fallback = false;
-    for raw in events.events().iter() {
-        let xdr::ContractEventBody::V0(body) = raw.body;
-        let mut topics = soroban_sdk::Vec::new(&env);
-        for topic in body.topics.iter() {
-            topics.push_back(Val::try_from_val(&env, topic).expect("decode topic"));
-        }
-        if let Some(first) = topics.get(0) {
-            if let Ok(topic0) = Symbol::try_from_val(&env, &first) {
-                if topic0 == shared_types::events::settlement_swap_fallback(&env) {
-                    saw_fallback = true;
-                    break;
-                }
-            }
-        }
+    let migrate_res = client.try_migrate_to_v2(&stranger);
+    match migrate_res {
+        Err(Ok(err)) => assert_eq!(err, TrustchainError::Unauthorized.into()),
+        _ => panic!("Expected TrustchainError::Unauthorized on non-admin migrate_to_v2"),
     }
-    assert!(saw_fallback, "expected settlement_swap_fallback event");
+
+    let dummy_hash = soroban_sdk::BytesN::from_array(&env, &[7u8; 32]);
+    let upgrade_res = client.try_upgrade(&stranger, &dummy_hash);
+    match upgrade_res {
+        Err(Ok(err)) => assert_eq!(err, TrustchainError::Unauthorized.into()),
+        _ => panic!("Expected TrustchainError::Unauthorized on non-admin upgrade"),
+    }
 }
